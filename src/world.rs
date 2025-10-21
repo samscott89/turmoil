@@ -40,9 +40,11 @@ pub(crate) struct World {
     /// Run duration for each host on every step.
     // TODO: Remove this once we've cleaned up the loopback implementation hacks
     pub(crate) tick_duration: Duration,
+    pub(crate) elapsed: Duration,
 }
 
-scoped_thread_local!(static CURRENT: RefCell<World>);
+scoped_thread_local!(static CURRENT_WORLD: RefCell<World>);
+scoped_thread_local!(static CURRENT_WORLD_TIME: Duration);
 
 impl World {
     /// Initialize a new world.
@@ -60,12 +62,13 @@ impl World {
             current: None,
             rng,
             tick_duration,
+            elapsed: Default::default(),
         }
     }
 
     /// Run `f` on the world.
     pub(crate) fn current<R>(f: impl FnOnce(&mut World) -> R) -> R {
-        CURRENT.with(|current| {
+        CURRENT_WORLD.with(|current| {
             let mut current = current.borrow_mut();
             f(&mut current)
         })
@@ -76,14 +79,14 @@ impl World {
     /// Used in drop paths, where the simulation may be shutting
     /// down and we don't need to do anything.
     pub(crate) fn current_if_set(f: impl FnOnce(&mut World)) {
-        if CURRENT.is_set() {
+        if CURRENT_WORLD.is_set() {
             Self::current(f);
         }
     }
 
     pub(crate) fn try_current<R>(f: impl FnOnce(&World) -> R) -> TurmoilResult<R> {
-        if CURRENT.is_set() {
-            CURRENT.with(|current| match current.try_borrow() {
+        if CURRENT_WORLD.is_set() {
+            CURRENT_WORLD.with(|current| match current.try_borrow() {
                 Ok(world) => Ok(f(&world)),
                 Err(_) => Err("World already borrowed".into()),
             })
@@ -93,7 +96,16 @@ impl World {
     }
 
     pub(crate) fn enter<R>(world: &RefCell<World>, f: impl FnOnce() -> R) -> R {
-        CURRENT.set(world, f)
+        let current_time = world.borrow().elapsed;
+        CURRENT_WORLD_TIME.set(&current_time, || CURRENT_WORLD.set(world, f))
+    }
+
+    pub(crate) fn current_time() -> Option<Duration> {
+        if CURRENT_WORLD_TIME.is_set() {
+            Some(CURRENT_WORLD_TIME.with(|t| *t))
+        } else {
+            None
+        }
     }
 
     pub(crate) fn current_host_mut(&mut self) -> &mut Host {
@@ -257,7 +269,7 @@ impl World {
     }
 
     /// Tick the host at `addr` by `duration`.
-    pub(crate) fn tick(&mut self, addr: IpAddr, duration: Duration) {
+    pub(crate) fn tick_host_timer(&mut self, addr: IpAddr, duration: Duration) {
         self.hosts
             .get_mut(&addr)
             .expect("missing host")

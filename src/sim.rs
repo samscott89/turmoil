@@ -75,26 +75,26 @@ impl<'a> Sim<'a> {
         F: Future<Output = Result> + 'static,
     {
         let addr = self.lookup(addr);
-        let nodename: Arc<str> = self
-            .world
-            .borrow_mut()
-            .dns
-            .reverse(addr)
-            .map(str::to_string)
-            .unwrap_or_else(|| addr.to_string())
-            .into();
-
-        {
-            let world = RefCell::get_mut(&mut self.world);
-
-            // Register host state with the world
-            world.register(addr, &nodename, HostTimer::new(self.elapsed), &self.config);
-        }
-
         let rt = World::enter(&self.world, || {
+            let nodename: Arc<str> = self
+                .world
+                .borrow_mut()
+                .dns
+                .reverse(addr)
+                .map(str::to_string)
+                .unwrap_or_else(|| addr.to_string())
+                .into();
+
+            {
+                tracing::info!(target: TRACING_TARGET, nodename=nodename.as_ref(), ?addr, "New");
+                let mut world = self.world.borrow_mut();
+
+                // Register host state with the world
+                world.register(addr, &nodename, HostTimer::new(self.elapsed), &self.config);
+            }
+
             Rt::client(nodename, client, self.config.enable_tokio_io)
         });
-
         self.rts.insert(addr, rt);
     }
 
@@ -110,23 +110,23 @@ impl<'a> Sim<'a> {
         Fut: Future<Output = Result> + 'static,
     {
         let addr = self.lookup(addr);
-        let nodename: Arc<str> = self
-            .world
-            .borrow_mut()
-            .dns
-            .reverse(addr)
-            .map(str::to_string)
-            .unwrap_or_else(|| addr.to_string())
-            .into();
-
-        {
-            let world = RefCell::get_mut(&mut self.world);
-
-            // Register host state with the world
-            world.register(addr, &nodename, HostTimer::new(self.elapsed), &self.config);
-        }
-
         let rt = World::enter(&self.world, || {
+            let nodename: Arc<str> = self
+                .world
+                .borrow_mut()
+                .dns
+                .reverse(addr)
+                .map(str::to_string)
+                .unwrap_or_else(|| addr.to_string())
+                .into();
+
+            {
+                let mut world = self.world.borrow_mut();
+
+                // Register host state with the world
+                world.register(addr, &nodename, HostTimer::new(self.elapsed), &self.config);
+            }
+
             Rt::host(nodename, host, self.config.enable_tokio_io)
         });
 
@@ -369,79 +369,82 @@ impl<'a> Sim<'a> {
     ///
     /// Returns whether or not all clients have completed.
     pub fn step(&mut self) -> Result<bool> {
-        tracing::trace!(target: TRACING_TARGET, "step {}", self.steps);
+        World::enter(&self.world, || {
+            tracing::trace!(target: TRACING_TARGET, "step {}", self.steps);
+            let tick = self.config.tick;
+            let mut is_finished = true;
 
-        let tick = self.config.tick;
-        let mut is_finished = true;
+            // Tick the networking, processing messages. This is done before
+            // ticking any other runtime, as they might be waiting on network
+            // IO. (It also might be waiting on something else, such as time.)
+            self.world.borrow_mut().topology.tick_by(tick);
 
-        // Tick the networking, processing messages. This is done before
-        // ticking any other runtime, as they might be waiting on network
-        // IO. (It also might be waiting on something else, such as time.)
-        self.world.borrow_mut().topology.tick_by(tick);
+            // Tick each host runtimes with running software. If the software
+            // completes, extract the result and return early if an error is
+            // encountered.
 
-        // Tick each host runtimes with running software. If the software
-        // completes, extract the result and return early if an error is
-        // encountered.
+            let (mut running, stopped): (Vec<_>, Vec<_>) = self
+                .rts
+                .iter_mut()
+                .partition(|(_, rt)| rt.is_software_running());
+            if self.config.random_node_order {
+                running.shuffle(&mut self.world.borrow_mut().rng);
+            }
 
-        let (mut running, stopped): (Vec<_>, Vec<_>) = self
-            .rts
-            .iter_mut()
-            .partition(|(_, rt)| rt.is_software_running());
-        if self.config.random_node_order {
-            running.shuffle(&mut self.world.borrow_mut().rng);
-        }
+            for (&addr, rt) in running {
+                let _span_guard =
+                    tracing::span!(Level::INFO, "node", name = &*rt.nodename,).entered();
+                {
+                    let mut world = self.world.borrow_mut();
+                    // We need to move deliverable messages off the network and
+                    // into the dst host. This requires two mutable borrows.
+                    let World {
+                        rng,
+                        topology,
+                        hosts,
+                        ..
+                    } = world.deref_mut();
+                    topology.deliver_messages(rng, hosts.get_mut(&addr).expect("missing host"));
 
-        for (&addr, rt) in running {
-            let _span_guard = tracing::span!(Level::INFO, "node", name = &*rt.nodename,).entered();
-            {
+                    // Set the current host (see method docs)
+                    world.current = Some(addr);
+
+                    world.current_host_mut().timer.now(rt.now());
+                }
+
+                let is_software_finished = World::enter(&self.world, || rt.tick(tick))?;
+
+                if rt.is_client() {
+                    is_finished = is_finished && is_software_finished;
+                }
+
+                // Unset the current host
                 let mut world = self.world.borrow_mut();
-                // We need to move deliverable messages off the network and
-                // into the dst host. This requires two mutable borrows.
-                let World {
-                    rng,
-                    topology,
-                    hosts,
-                    ..
-                } = world.deref_mut();
-                topology.deliver_messages(rng, hosts.get_mut(&addr).expect("missing host"));
+                world.current = None;
 
-                // Set the current host (see method docs)
-                world.current = Some(addr);
-
-                world.current_host_mut().timer.now(rt.now());
+                world.tick_host_timer(addr, tick);
             }
 
-            let is_software_finished = World::enter(&self.world, || rt.tick(tick))?;
-
-            if rt.is_client() {
-                is_finished = is_finished && is_software_finished;
+            // Tick the nodes that are not actively running (i.e., crashed) to ensure their clock keeps up
+            // with the rest of the simulation when they are restarted (bounced).
+            for (&addr, _rt) in stopped {
+                let mut world = self.world.borrow_mut();
+                world.tick_host_timer(addr, tick);
             }
 
-            // Unset the current host
-            let mut world = self.world.borrow_mut();
-            world.current = None;
+            self.elapsed += tick;
+            self.world.borrow_mut().elapsed += tick;
+            self.steps += 1;
 
-            world.tick(addr, tick);
-        }
+            if self.elapsed > self.config.duration && !is_finished {
+                return Err(format!(
+                    "Ran for duration: {:?} steps: {} without completing",
+                    self.config.duration, self.steps,
+                ))?;
+            }
 
-        // Tick the nodes that are not actively running (i.e., crashed) to ensure their clock keeps up
-        // with the rest of the simulation when they are restarted (bounced).
-        for (&addr, _rt) in stopped {
-            let mut world = self.world.borrow_mut();
-            world.tick(addr, tick);
-        }
-
-        self.elapsed += tick;
-        self.steps += 1;
-
-        if self.elapsed > self.config.duration && !is_finished {
-            return Err(format!(
-                "Ran for duration: {:?} steps: {} without completing",
-                self.config.duration, self.steps,
-            ))?;
-        }
-
-        Ok(is_finished)
+            Ok(is_finished)
+        })
     }
 }
 
@@ -614,7 +617,7 @@ mod test {
     }
 
     /// This is a regression test to ensure it is safe to call sim_elapsed
-    /// if current world of host is not set.
+    /// if current world or host is not set.
     #[test]
     fn sim_elapsed_time() -> Result {
         // Safe to call outside of simution while there
@@ -623,7 +626,7 @@ mod test {
 
         let sim = Builder::new().build();
         // Safe to call while there is no current host set
-        World::enter(&sim.world, || assert!(sim_elapsed().is_none()));
+        World::enter(&sim.world, || assert!(sim_elapsed().unwrap().is_zero()));
 
         Ok(())
     }
@@ -914,6 +917,10 @@ mod test {
 
     #[test]
     fn elapsed_time_across_crashes() -> Result {
+        tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            // .with_timer(SimElapsedTime)
+            .init();
         let tick_ms = 5;
         let mut sim = Builder::new()
             .tick_duration(Duration::from_millis(tick_ms))
@@ -927,7 +934,9 @@ mod test {
             async move {
                 loop {
                     tokio::time::sleep(Duration::from_millis(1)).await;
-                    clock.store(sim_elapsed().unwrap().as_millis() as u64, Ordering::SeqCst);
+                    let sim_elapsed = sim_elapsed().unwrap().as_millis() as u64;
+                    tracing::debug!("updating host1 timer to {sim_elapsed}");
+                    clock.store(sim_elapsed, Ordering::SeqCst);
                 }
             }
         });

@@ -183,16 +183,17 @@ pub fn elapsed() -> Duration {
 /// Returns how long the simulation has been executing for in virtual time.
 ///
 /// Will return None if the duration is not available, typically because
-/// there is no currently executing host or world.
+/// there is no currently executing world.
 pub fn sim_elapsed() -> Option<Duration> {
     World::try_current(|world| {
         world
             .try_current_host()
-            .map(|host| host.timer.sim_elapsed())
-            .ok()
+            // if we have a host -- use that timer (it will be more granular)
+            // otherwise use the underlying simulation time
+            .map_or(world.elapsed, |h| h.timer.sim_elapsed())
     })
     .ok()
-    .flatten()
+    .or_else(|| World::current_time())
 }
 
 /// Lookup an IP address by host name.

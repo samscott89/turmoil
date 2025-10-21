@@ -12,6 +12,7 @@ use tokio::{
     sync::{oneshot, Notify},
     time::timeout,
 };
+use tracing_subscriber::EnvFilter;
 use turmoil::{
     lookup,
     net::{TcpListener, TcpStream},
@@ -1390,6 +1391,62 @@ fn try_write() -> Result {
 
         Ok(())
     });
+
+    sim.run()
+}
+
+#[test]
+fn delayed_messages() -> Result {
+    #[derive(Clone)]
+    struct SimElapsedTime;
+    impl tracing_subscriber::fmt::time::FormatTime for SimElapsedTime {
+        fn format_time(
+            &self,
+            w: &mut tracing_subscriber::fmt::format::Writer<'_>,
+        ) -> std::fmt::Result {
+            // Prints real time and sim elapsed time. Example: 2024-01-10T17:06:57.020452Z [76ms]
+            tracing_subscriber::fmt::time()
+                .format_time(w)
+                .and_then(|()| write!(w, " [{:?}]", turmoil::sim_elapsed().unwrap()))
+        }
+    }
+
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env())
+        .with_timer(SimElapsedTime)
+        .init();
+    let mut sim = Builder::new().build();
+
+    let latency = Duration::from_millis(100);
+
+    sim.host("server", || async {
+        let listener = bind().await?;
+
+        while let Ok((mut s, _)) = listener.accept().await {
+            for i in 1..10 {
+                assert!(s.write_u8(i).await.is_ok());
+            }
+        }
+
+        Ok(())
+    });
+
+    sim.client("client", async move {
+        let mut s = TcpStream::connect(("server", PORT)).await?;
+
+        while let Ok(b) = s.read_u8().await {
+            // the latency of each packet is static
+            // because turmoil will send all write payloads in one tick
+            let expected = latency * 2;
+            let elapsed = turmoil::elapsed();
+            assert_eq!(elapsed, expected, "iteration {b}");
+        }
+
+        Ok(())
+    });
+
+    // add 100ms server -> client latency
+    sim.set_link_latency("server", "client", latency);
 
     sim.run()
 }
