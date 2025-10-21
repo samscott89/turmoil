@@ -1,3 +1,5 @@
+#![cfg(not(feature = "smoltcp-backend"))]
+
 use std::{
     assert_eq, assert_ne,
     io::{self, ErrorKind},

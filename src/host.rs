@@ -13,6 +13,9 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, Notify};
 use tokio::time::{Duration, Instant};
 
+#[cfg(feature = "smoltcp-backend")]
+use crate::net::smoltcp::SmolHost;
+
 const DEFAULT_BROADCAST: bool = false;
 const DEFAULT_MULTICAST_LOOP: bool = true;
 
@@ -37,6 +40,10 @@ pub(crate) struct Host {
     /// L4 Transmission Control Protocol (TCP).
     pub(crate) tcp: Tcp,
 
+    /// smoltcp network stack (optional, feature-gated).
+    #[cfg(feature = "smoltcp-backend")]
+    pub(crate) smol_host: std::cell::RefCell<SmolHost>,
+
     next_ephemeral_port: u16,
     ephemeral_ports: RangeInclusive<u16>,
 }
@@ -55,6 +62,12 @@ impl Host {
             addr,
             udp: Udp::new(udp_capacity),
             tcp: Tcp::new(tcp_capacity),
+            #[cfg(feature = "smoltcp-backend")]
+            smol_host: std::cell::RefCell::new(crate::net::smoltcp::SmolHost::new(
+                addr,
+                timer.elapsed,
+                tcp_capacity,
+            )),
             timer,
             next_ephemeral_port: *ephemeral_ports.start(),
             ephemeral_ports,
@@ -100,6 +113,13 @@ impl Host {
             Protocol::Tcp(segment) => self.tcp.receive_from_network(src, dst, segment),
             Protocol::Udp(datagram) => {
                 self.udp.receive_from_network(src, dst, datagram);
+                Ok(())
+            }
+            #[cfg(feature = "smoltcp-backend")]
+            Protocol::Smol(frame) => {
+                self.smol_host
+                    .borrow_mut()
+                    .receive_from_network(src, dst, frame);
                 Ok(())
             }
         }
@@ -369,6 +389,7 @@ impl Tcp {
         self.binds.keys().any(|p| *p == port) || self.sockets.keys().any(|a| a.local.port() == port)
     }
 
+    #[cfg(not(feature = "smoltcp-backend"))]
     pub(crate) fn bind(&mut self, addr: SocketAddr) -> io::Result<TcpListener> {
         let notify = Arc::new(Notify::new());
         let sock = ServerSocket {

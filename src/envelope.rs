@@ -15,6 +15,8 @@ pub(crate) struct Envelope {
 pub enum Protocol {
     Tcp(Segment),
     Udp(Datagram),
+    #[cfg(feature = "smoltcp-backend")]
+    Smol(Vec<u8>),
 }
 
 /// UDP datagram.
@@ -44,6 +46,8 @@ impl Display for Protocol {
         match self {
             Protocol::Tcp(segment) => Display::fmt(segment, f),
             Protocol::Udp(datagram) => Display::fmt(&datagram, f),
+            #[cfg(feature = "smoltcp-backend")]
+            Protocol::Smol(frame) => write!(f, "SMOL [{}B]", frame.len()),
         }
     }
 }

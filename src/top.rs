@@ -364,6 +364,7 @@ impl Link {
         let status = match state {
             State::Healthy => {
                 let delay = self.delay(global_config.latency(), rand);
+                tracing::trace!(target: TRACING_TARGET,?src, ?dst, protocol = %message, ?delay, now=?self.now.elapsed(), "DeliverAfter");
                 DeliveryStatus::DeliverAfter(self.now + delay)
             }
             // Only A->B is blocked, so B can send, so we can send if src is B
@@ -507,13 +508,13 @@ impl Link {
     fn rand_partition(&self, global: &config::MessageLoss, rand: &mut dyn RngCore) -> bool {
         let config = self.config.message_loss.as_ref().unwrap_or(global);
         let fail_rate = config.fail_rate;
-        fail_rate > 0.0 && rand.gen_bool(fail_rate)
+        fail_rate > 0.0 && rand.random_bool(fail_rate)
     }
 
     fn rand_repair(&self, global: &config::MessageLoss, rand: &mut dyn RngCore) -> bool {
         let config = self.config.message_loss.as_ref().unwrap_or(global);
         let repair_rate = config.repair_rate;
-        repair_rate > 0.0 && rand.gen_bool(repair_rate)
+        repair_rate > 0.0 && rand.random_bool(repair_rate)
     }
 
     fn delay(&self, global: &config::Latency, rand: &mut dyn RngCore) -> Duration {
@@ -523,7 +524,7 @@ impl Link {
         let range = (config.max_message_latency - config.min_message_latency).as_millis() as f64;
         let delay = config.min_message_latency + Duration::from_millis((range * mult) as _);
 
-        std::cmp::min(delay, config.max_message_latency)
+        delay.clamp(config.min_message_latency, config.max_message_latency)
     }
 
     fn latency(&mut self, global: &config::Latency) -> &mut config::Latency {

@@ -193,7 +193,7 @@ pub fn sim_elapsed() -> Option<Duration> {
             .map_or(world.elapsed, |h| h.timer.sim_elapsed())
     })
     .ok()
-    .or_else(|| World::current_time())
+    .or_else(World::current_time)
 }
 
 /// Lookup an IP address by host name.

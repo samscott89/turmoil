@@ -243,17 +243,16 @@ impl World {
         }
 
         // Initialize host state
-        self.hosts.insert(
+        let host = Host::new(
+            nodename,
             addr,
-            Host::new(
-                nodename,
-                addr,
-                timer,
-                config.ephemeral_ports.clone(),
-                config.tcp_capacity,
-                config.udp_capacity,
-            ),
+            timer,
+            config.ephemeral_ports.clone(),
+            config.tcp_capacity,
+            config.udp_capacity,
         );
+
+        self.hosts.insert(addr, host);
     }
 
     /// Send `message` from `src` to `dst`. Delivery is asynchronous and not
@@ -275,5 +274,18 @@ impl World {
             .expect("missing host")
             .timer
             .tick(duration);
+    }
+
+    /// Tick the smoltcp network stack for all hosts.
+    #[cfg(feature = "smoltcp-backend")]
+    pub(crate) fn tick_smoltcp(&mut self) {
+        // Convert elapsed time to smoltcp Instant
+        // tracing::trace!(num_hosts = self.hosts.len(), "progress smoltcp hosts",);
+        // Poll each host and collect outgoing frames
+        for (addr, host) in self.hosts.iter_mut() {
+            let mut smol_host = host.smol_host.borrow_mut();
+            let _span = tracing::info_span!("tick_smoltcp", name = host.nodename).entered();
+            smol_host.tick(*addr, self.elapsed, &mut self.rng, &mut self.topology);
+        }
     }
 }

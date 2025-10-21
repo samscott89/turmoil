@@ -5,11 +5,20 @@
 
 use std::net::SocketAddr;
 
+#[cfg(not(feature = "smoltcp-backend"))]
 pub mod tcp;
+
+#[cfg(not(feature = "smoltcp-backend"))]
 pub use tcp::{listener::TcpListener, stream::TcpStream};
 
 pub(crate) mod udp;
 pub use udp::UdpSocket;
+
+#[cfg(feature = "smoltcp-backend")]
+pub mod smoltcp;
+
+#[cfg(feature = "smoltcp-backend")]
+pub use smoltcp::{TcpListener, TcpStream};
 
 #[derive(Debug, Copy, Clone, Hash, Eq, PartialEq)]
 pub(crate) struct SocketPair {

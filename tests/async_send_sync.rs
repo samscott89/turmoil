@@ -1,3 +1,5 @@
+#![cfg(not(feature = "smoltcp-backend"))]
+
 //! Copied over from:
 //! https://github.com/tokio-rs/tokio/blob/master/tokio/tests/async_send_sync.rs
 #![allow(dead_code)]

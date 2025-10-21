@@ -155,7 +155,7 @@ impl UdpSocket {
                 buffer: None,
             }),
         }
-    }
+    }   
 
     /// This function will create a new UDP socket and attempt to bind it to
     /// the `addr` provided.

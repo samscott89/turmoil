@@ -370,7 +370,7 @@ impl<'a> Sim<'a> {
     /// Returns whether or not all clients have completed.
     pub fn step(&mut self) -> Result<bool> {
         World::enter(&self.world, || {
-            tracing::trace!(target: TRACING_TARGET, "step {}", self.steps);
+            // tracing::trace!(target: TRACING_TARGET, "step {}", self.steps);
             let tick = self.config.tick;
             let mut is_finished = true;
 
@@ -378,6 +378,13 @@ impl<'a> Sim<'a> {
             // ticking any other runtime, as they might be waiting on network
             // IO. (It also might be waiting on something else, such as time.)
             self.world.borrow_mut().topology.tick_by(tick);
+
+            // Tick the smoltcp network stack for all hosts
+            #[cfg(feature = "smoltcp-backend")]
+            {
+                let mut world = self.world.borrow_mut();
+                world.tick_smoltcp();
+            }
 
             // Tick each host runtimes with running software. If the software
             // completes, extract the result and return early if an error is
@@ -412,7 +419,7 @@ impl<'a> Sim<'a> {
                     world.current_host_mut().timer.now(rt.now());
                 }
 
-                let is_software_finished = World::enter(&self.world, || rt.tick(tick))?;
+                let is_software_finished = rt.tick(tick)?;
 
                 if rt.is_client() {
                     is_finished = is_finished && is_software_finished;
@@ -430,6 +437,13 @@ impl<'a> Sim<'a> {
             for (&addr, _rt) in stopped {
                 let mut world = self.world.borrow_mut();
                 world.tick_host_timer(addr, tick);
+            }
+
+            // Tick the smoltcp network stack for all hosts
+            #[cfg(feature = "smoltcp-backend")]
+            {
+                let mut world = self.world.borrow_mut();
+                world.tick_smoltcp();
             }
 
             self.elapsed += tick;
@@ -678,6 +692,7 @@ mod test {
     }
 
     #[test]
+    #[cfg(not(feature = "smoltcp-backend"))]
     fn partition_peers() -> Result {
         let global = Duration::from_millis(2);
 
@@ -786,7 +801,7 @@ mod test {
             })
         };
 
-        let construct_a_first = sim.world.borrow_mut().rng.gen_bool(0.5);
+        let construct_a_first = sim.world.borrow_mut().rng.random_bool(0.5);
         if construct_a_first {
             make_a(&mut sim);
             make_b(&mut sim);
@@ -967,6 +982,7 @@ mod test {
         assert!(sim.step().is_err());
     }
 
+    #[cfg(not(feature = "smoltcp-backend"))]
     #[test]
     fn manual_message_delivery() -> Result {
         let mut sim = Builder::new().build();
@@ -1042,6 +1058,7 @@ mod test {
     }
 
     #[test]
+    #[cfg(not(feature = "smoltcp-backend"))]
     fn override_link_latency() -> Result {
         let global = Duration::from_millis(2);
 
